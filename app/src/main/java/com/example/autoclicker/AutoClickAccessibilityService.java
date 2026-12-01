@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import android.graphics.Color;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -25,6 +26,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.widget.ArrayAdapter;
+import android.view.ViewGroup;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -129,7 +132,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         Button saveButton = button("\u5b58");
         saveButton.setContentDescription("\u4fdd\u5b58\u70b9\u4f4d\u548c\u53c2\u6570");
         saveButton.setOnClickListener(v -> {
-            if (currentProfile.isEmpty()) nameProfile(false);
+            if (currentProfile.isEmpty()) nameProfile(() -> {});
             else saveProfile();
         });
         targetActions.addView(saveButton, weighted());
@@ -185,6 +188,11 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         currentProfile = prefs.getString("current_profile", "");
         locked = prefs.getBoolean("locked", false);
         collapsed = prefs.getBoolean("collapsed", false);
+        JSONArray savedNames = profiles().names();
+        if (savedNames != null && savedNames.length() > 0) {
+            loadProfile(savedNames.optString(0));
+            return;
+        }
         intervalMs = prefs.getLong("interval", 500);
         requestedRounds = prefs.getInt("rounds", 0);
         intervalInput.setText(String.valueOf(intervalMs));
@@ -295,6 +303,10 @@ public class AutoClickAccessibilityService extends AccessibilityService {
 
     private void updateControls() {
         if (startButton == null) return;
+        if (profileButton != null) {
+            profileButton.setText(currentProfile.isEmpty() ? "\u65b9\u6848\uff1a\u672a\u547d\u540d" : currentProfile);
+            profileButton.setContentDescription(currentProfile.isEmpty() ? "\u65b9\u6848" : currentProfile);
+        }
         startButton.setText(running ? "\u505c\u6b62" : "\u5f00\u59cb");
         lockButton.setText(locked ? "\u79fb" : "\u9501");
         collapseButton.setText(collapsed ? "+" : "_");
@@ -425,22 +437,94 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         profileDialog = dialog;
         dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
         dialog.show();
+        int available = getResources().getDisplayMetrics().widthPixels;
+        int panelWidth = panelParams == null ? dp(176) : panelParams.width;
+        dialog.getWindow().setLayout(Math.min(panelWidth, available), WindowManager.LayoutParams.WRAP_CONTENT);
+        dialog.getWindow().setBackgroundDrawable(shape(Color.WHITE, false));
+        WindowManager.LayoutParams params = dialog.getWindow().getAttributes();
+        params.dimAmount = 0.15f;
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        params.x = panelParams == null ? 0 : panelParams.x;
+        params.y = panelParams == null ? 0 : panelParams.y;
+        dialog.getWindow().setAttributes(params);
+        TextView message = dialog.findViewById(android.R.id.message);
+        if (message != null) message.setTextSize(13);
+        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL}) {
+            Button action = dialog.getButton(which);
+            if (action != null) { action.setTextSize(12); action.setMinWidth(0); action.setMinimumWidth(0); }
+        }
+        if (dialog.getListView() != null) {
+            int count = dialog.getListView().getCount();
+            ViewGroup.LayoutParams layout = dialog.getListView().getLayoutParams();
+            int maxHeight = Math.min(dp(200), getResources().getDisplayMetrics().heightPixels / 3);
+            layout.height = Math.min(count * dp(40), maxHeight);
+            dialog.getListView().setLayoutParams(layout);
+        }
+        View decor = dialog.getWindow().getDecorView();
+        decor.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                positionDialog(dialog));
+        decor.post(() -> positionDialog(dialog));
+    }
+
+    private void positionDialog(AlertDialog dialog) {
+        if (!dialog.isShowing() || panelView == null || !panelView.isAttachedToWindow()) return;
+        View decor = dialog.getWindow().getDecorView();
+        if (decor.getHeight() == 0) return;
+        int[] anchor = new int[2];
+        panelView.getLocationOnScreen(anchor);
+        Rect bounds = new Rect();
+        decor.getWindowVisibleDisplayFrame(bounds);
+        if (bounds.isEmpty()) bounds.set(0, 0, getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels);
+        WindowManager.LayoutParams params = dialog.getWindow().getAttributes();
+        int x = Math.max(bounds.left, Math.min(anchor[0], bounds.right - params.width));
+        int preferredY = anchor[1] - decor.getHeight() - dp(4);
+        int y = Math.max(bounds.top, Math.min(preferredY, Math.max(bounds.top, bounds.bottom - decor.getHeight())));
+        if (params.x != x || params.y != y) {
+            params.x = x; params.y = y;
+            dialog.getWindow().setAttributes(params);
+        }
+    }
+
+    private AlertDialog.Builder compactDialog(String title) {
+        TextView heading = label(title, 15, Color.rgb(35, 38, 42));
+        heading.setPadding(dp(16), dp(12), dp(16), dp(8));
+        return new AlertDialog.Builder(this).setCustomTitle(heading);
+    }
+
+    private ArrayAdapter<String> compactItems(String[] items) {
+        return new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                TextView item = (TextView) super.getView(position, convertView, parent);
+                item.setTextSize(14);
+                item.setTextColor(Color.rgb(35, 38, 42));
+                item.setSingleLine(true);
+                item.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                item.setGravity(Gravity.CENTER_VERTICAL);
+                item.setPadding(dp(16), 0, dp(16), 0);
+                item.setMinHeight(dp(40));
+                item.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, dp(40)));
+                return item;
+            }
+        };
     }
 
     private void showProfiles() {
         stopClicking();
-        String[] actions = {"\u5207\u6362\u65b9\u6848", "\u65b0\u5efa\u65b9\u6848", "\u53e6\u5b58\u4e3a", "\u91cd\u547d\u540d", "\u5220\u9664\u5f53\u524d\u65b9\u6848"};
-        showDialog(new AlertDialog.Builder(this).setTitle("\u70b9\u4f4d\u65b9\u6848")
-                .setItems(actions, (dialog, which) -> {
+        String[] actions = {"\u5207\u6362", "\u65b0\u5efa", "\u5220\u9664"};
+        showDialog(compactDialog("\u65b9\u6848")
+                .setAdapter(compactItems(actions), (dialog, which) -> {
                     if (which == 0) chooseProfile();
                     else if (which == 1) confirmChanges(() -> {
                         clearTargets(); currentProfile = ""; intervalInput.setText("500"); roundsInput.setText("0");
-                        locked = false; addTarget(false); saveConfig(); updateControls(); nameProfile(false);
+                        locked = false; addTarget(false); saveConfig(); updateControls(); nameProfile(() -> {});
                     });
-                    else if (which == 2) nameProfile(false);
-                    else if (which == 3 && !currentProfile.isEmpty()) nameProfile(true);
-                    else if (which == 4 && !currentProfile.isEmpty()) deleteProfile();
-                }).setNegativeButton("\u53d6\u6d88", null).create());
+                    else if (which == 2) {
+                        if (!currentProfile.isEmpty()) deleteProfile();
+                        else Toast.makeText(this, "\u8bf7\u5148\u5207\u6362\u5230\u8981\u5220\u9664\u7684\u65b9\u6848", Toast.LENGTH_SHORT).show();
+                    }
+                }).create());
     }
 
     private void chooseProfile() {
@@ -450,41 +534,41 @@ public class AutoClickAccessibilityService extends AccessibilityService {
         }
         String[] items = new String[names.length()];
         for (int i = 0; i < items.length; i++) items[i] = names.optString(i);
-        showDialog(new AlertDialog.Builder(this).setTitle("\u5207\u6362\u65b9\u6848")
-                .setItems(items, (dialog, which) -> confirmChanges(() -> loadProfile(items[which])))
+        showDialog(compactDialog("\u5207\u6362\u65b9\u6848")
+                .setAdapter(compactItems(items), (dialog, which) -> {
+                    if (!items[which].equals(currentProfile)) confirmChanges(() -> loadProfile(items[which]));
+                })
                 .setNegativeButton("\u53d6\u6d88", null).create());
     }
 
     private void confirmChanges(Runnable next) {
         JSONObject saved = profiles().optJSONObject(currentProfile);
         if (saved != null && saved.toString().equals(snapshot().toString())) { next.run(); return; }
-        showDialog(new AlertDialog.Builder(this).setTitle("\u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539")
+        showDialog(compactDialog("\u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539")
                 .setMessage("\u5207\u6362\u524d\u4fdd\u5b58\u5f53\u524d\u70b9\u4f4d\uff1f")
                 .setPositiveButton("\u4fdd\u5b58", (d, w) -> {
-                    if (currentProfile.isEmpty()) nameProfile(false, next);
+                    if (currentProfile.isEmpty()) nameProfile(next);
                     else { saveProfile(); next.run(); }
                 }).setNegativeButton("\u4e0d\u4fdd\u5b58", (d, w) -> next.run())
                 .setNeutralButton("\u53d6\u6d88", null).create());
     }
 
-    private void nameProfile(boolean rename) { nameProfile(rename, () -> {}); }
-
-    private void nameProfile(boolean rename, Runnable next) {
+    private void nameProfile(Runnable next) {
         EditText name = new EditText(this);
         name.setSingleLine(true);
         name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
-        name.setText(rename ? currentProfile : "");
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(rename ? "\u91cd\u547d\u540d" : "\u4fdd\u5b58\u4e3a\u65b9\u6848")
+        name.setTextSize(14);
+        name.setPadding(dp(16), dp(8), dp(16), dp(8));
+        AlertDialog dialog = compactDialog("\u65b0\u5efa\u65b9\u6848")
                 .setView(name).setPositiveButton("\u4fdd\u5b58", null).setNegativeButton("\u53d6\u6d88", null).create();
         showDialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String value = name.getText().toString().trim();
             if (value.isEmpty()) { name.setError("\u8bf7\u8f93\u5165\u540d\u79f0"); return; }
             JSONObject all = profiles();
-            if (all.has(value) && !(rename && value.equals(currentProfile))) {
+            if (all.has(value)) {
                 name.setError("\u540d\u79f0\u5df2\u5b58\u5728"); return;
             }
-            if (rename) all.remove(currentProfile);
             try { all.put(value, snapshot()); }
             catch (org.json.JSONException e) { throw new IllegalStateException(e); }
             currentProfile = value;
@@ -519,7 +603,7 @@ public class AutoClickAccessibilityService extends AccessibilityService {
     }
 
     private void deleteProfile() {
-        showDialog(new AlertDialog.Builder(this).setTitle("\u5220\u9664\u65b9\u6848\uff1f")
+        showDialog(compactDialog("\u5220\u9664\u65b9\u6848\uff1f")
                 .setMessage(currentProfile).setPositiveButton("\u5220\u9664", (d, w) -> {
                     JSONObject all = profiles(); all.remove(currentProfile);
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("profiles", all.toString()).apply();
